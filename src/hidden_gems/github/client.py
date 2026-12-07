@@ -246,19 +246,21 @@ class GitHubClient:
         endpoint = _normalize_path(path)
         attempt = 0
         while True:
-            # Recheck on EVERY Issue POST attempt, including retry after backoff.
-            if (
-                method.upper() == "POST"
-                and endpoint == "/repos/JoanAbad82/github-hidden-gems/issues"
-                and (os.environ.get("GITHUB_ACTIONS") == "true"
-                     or os.environ.get("HIDDEN_GEMS_V1_UTC_GUARD") == "1")
-            ):
-                from hidden_gems.utc_live_guard import require_live_window
-                require_live_window("issue-post", now=self._clock())
             if self._rate_limit_error is not None:
                 raise self._rate_limit_error
             if self._rate_budget.zone == "RED":
                 raise GitHubRateLimited("github API quota exhausted", endpoint=endpoint)
+            # Check the owner lease immediately before EVERY Issue POST,
+            # including retries after backoff. The guard checks time again
+            # after its final, fresh reference GET.
+            if (
+                method.upper() == "POST"
+                and endpoint.rstrip("/").lower() == "/repos/joanabad82/github-hidden-gems/issues"
+                and (os.environ.get("GITHUB_ACTIONS") == "true"
+                     or os.environ.get("HIDDEN_GEMS_V1_UTC_GUARD") == "1")
+            ):
+                from hidden_gems.utc_live_guard import require_live_window
+                require_live_window("issue-post", clock=self._clock)
             try:
                 response = self._client.request(
                     method, endpoint, params=params, json=json_body

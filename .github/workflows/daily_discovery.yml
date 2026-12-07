@@ -30,7 +30,6 @@ jobs:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       LLM_ENABLED: ${{ vars.HIDDEN_GEMS_LLM_ENABLED || 'false' }}
       NOTIFICATION_GITHUB_LOGIN: ${{ vars.NOTIFICATION_GITHUB_LOGIN }}
-      HIDDEN_GEMS_SCHEDULED_LIVE: ${{ vars.HIDDEN_GEMS_SCHEDULED_LIVE || 'false' }}
       HIDDEN_GEMS_V1_UTC_GUARD: "1"
 
     steps:
@@ -66,22 +65,23 @@ jobs:
         working-directory: app
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            dry="${{ inputs.dry_run }}"
-          elif [ "${HIDDEN_GEMS_SCHEDULED_LIVE}" = "true" ]; then
-            dry="false"
-          else
-            dry="true"
-          fi
-          if [ "$dry" != "true" ] && [ "$dry" != "false" ]; then
-            echo "invalid dry_run value: $dry" >&2
+          if [ "$LLM_ENABLED" != "false" ]; then
+            echo "V1_LLM_MUST_REMAIN_FALSE" >&2
             exit 2
           fi
-          if [ "$dry" = "false" ]; then
-            python -m hidden_gems.utc_live_guard --phase mode
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.dry_run }}" != "true" ]; then
+              echo "V1_MANUAL_LIVE_FORBIDDEN" >&2
+              exit 2
+            fi
+            printf 'dry_run=true\nlease_sha=\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          echo "dry_run=$dry" >> "$GITHUB_OUTPUT"
+          if ! test "$(git rev-parse HEAD)" = "$GITHUB_SHA"; then
+            printf 'dry_run=true\nlease_sha=\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python -m hidden_gems.utc_live_guard --phase mode >> "$GITHUB_OUTPUT"
 
       - name: Validate configuration
         working-directory: app
@@ -104,12 +104,17 @@ jobs:
         working-directory: app
         env:
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+          HIDDEN_GEMS_V1_LEASE_SHA: ${{ steps.mode.outputs.lease_sha }}
         run: |
+          set -euo pipefail
           if [ "$DRY_RUN" = "true" ]; then
             hidden-gems run --root . --db state/history.sqlite3 --dry-run
-          else
+          elif [ "$DRY_RUN" = "false" ]; then
             python -m hidden_gems.utc_live_guard --phase pre-run
             hidden-gems run --root . --db state/history.sqlite3 --live
+          else
+            echo "V1_INVALID_RUN_MODE" >&2
+            exit 2
           fi
 
       - name: Upload deterministic run artifacts
@@ -178,13 +183,18 @@ jobs:
       - name: Stage verified live snapshot and restorable backup
         if: ${{ steps.mode.outputs.dry_run == 'false' }}
         working-directory: app
+        env:
+          HIDDEN_GEMS_V1_LEASE_SHA: ${{ steps.mode.outputs.lease_sha }}
         run: |
+          set -euo pipefail
           python -m hidden_gems.utc_live_guard --phase pre-stage
           python -m hidden_gems.history.live_state_guard stage-live --state-dir ../state --app-db state/history.sqlite3
 
       - name: Persist state branch
         if: ${{ steps.mode.outputs.dry_run == 'false' }}
         working-directory: state
+        env:
+          HIDDEN_GEMS_V1_LEASE_SHA: ${{ steps.mode.outputs.lease_sha }}
         run: |
           set -euo pipefail
           git config user.name "hidden-gems-bot"
