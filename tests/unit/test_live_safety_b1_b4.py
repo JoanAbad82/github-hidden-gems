@@ -135,7 +135,8 @@ def test_workflow_requires_state_and_guards_live(repo_root):
     assert "live_state_guard verify --state-dir ../state" in text
     assert "live_state_guard stage-live --state-dir ../state" in text
     assert "state remote SHA mismatch" in text
-    assert "HIDDEN_GEMS_SCHEDULED_LIVE" in text
+    assert "HIDDEN_GEMS_SCHEDULED_LIVE" not in text
+    assert "HIDDEN_GEMS_V1_LEASE_SHA" in text
 
 
 def test_manifest_failure_returns_nonzero_instead_of_success(tmp_path, canonical_config_tree,
