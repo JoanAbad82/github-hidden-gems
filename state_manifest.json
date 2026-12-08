@@ -1,10 +1,13 @@
 {
-  "db_bytes": 5255168,
-  "db_sha256": "a0d0fdbbf1f92ddb136eec667c610345a803f8d444e60e0cd9dc20efc244cae1",
-  "last_run_id": "RUN-20260916T114014Z",
-  "last_run_result": "PARTIAL_SUCCESS",
+  "backups": [
+    "history-prev-a0d0fdbbf1f92ddb136eec667c610345a803f8d444e60e0cd9dc20efc244cae1-RUN-20261208T183513Z.sqlite3.gz"
+  ],
+  "db_bytes": 7901184,
+  "db_sha256": "bb073329f1e9d34ea19ff8c5fed9884cd783bc7a5290f6f4eeeaf1cbfab60187",
+  "last_run_id": "RUN-20261208T183513Z",
+  "last_run_result": "SUCCESS",
   "pending_report_fingerprint": null,
   "report_state": "REPORT_PUBLISHED",
   "schema_version": "STATE_MANIFEST_V1",
-  "state_timestamp": "2026-09-16T11:47:37Z"
+  "state_timestamp": "2026-12-08T18:42:15Z"
 }
