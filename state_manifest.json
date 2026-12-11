@@ -1,13 +1,14 @@
 {
   "backups": [
-    "history-prev-a0d0fdbbf1f92ddb136eec667c610345a803f8d444e60e0cd9dc20efc244cae1-RUN-20261208T183513Z.sqlite3.gz"
+    "history-prev-a0d0fdbbf1f92ddb136eec667c610345a803f8d444e60e0cd9dc20efc244cae1-RUN-20261208T183513Z.sqlite3.gz",
+    "history-prev-bb073329f1e9d34ea19ff8c5fed9884cd783bc7a5290f6f4eeeaf1cbfab60187-RUN-20261209T210854Z.sqlite3.gz"
   ],
   "db_bytes": 7901184,
-  "db_sha256": "bb073329f1e9d34ea19ff8c5fed9884cd783bc7a5290f6f4eeeaf1cbfab60187",
-  "last_run_id": "RUN-20261208T183513Z",
-  "last_run_result": "SUCCESS",
+  "db_sha256": "cca5a1673521d4ea58fefeb10368fe6a22e64a66e2c0c35b9f64365781dcdb3a",
+  "last_run_id": "RUN-20261209T210854Z",
+  "last_run_result": "PARTIAL_SUCCESS",
   "pending_report_fingerprint": null,
   "report_state": "REPORT_PUBLISHED",
   "schema_version": "STATE_MANIFEST_V1",
-  "state_timestamp": "2026-12-08T18:42:15Z"
+  "state_timestamp": "2026-12-10T23:43:01Z"
 }
