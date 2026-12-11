@@ -97,6 +97,9 @@ jobs:
           if [ -f ../state/state_manifest.json ]; then
             cp ../state/state_manifest.json state/state_manifest.json
           fi
+          if [ -d ../state/backups ]; then
+            cp -a ../state/backups state/
+          fi
           hidden-gems migrate --root . --db state/history.sqlite3
           hidden-gems db-check --root . --db state/history.sqlite3
 

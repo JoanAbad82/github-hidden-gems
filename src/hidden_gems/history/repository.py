@@ -33,6 +33,7 @@ class RepoNotificationState:
     last_notification_id: int | None = None
     last_notified_at: datetime | None = None
     notified_fingerprints: frozenset[str] = field(default_factory=frozenset)
+    covered_fingerprints: frozenset[str] = field(default_factory=frozenset)
 
 
 def _json(value: Any) -> str | None:
@@ -443,6 +444,29 @@ class RepositoryMixin:
         ).fetchall()
         fingerprints = frozenset(str(row["fingerprint"]) for row in rows)
         latest = self.latest_notification(github_repo_id)
+        covered = set()
+        if latest:
+            # Evidence covered by the last report is not a new release/change,
+            # even when its actual trigger was FIRST_DISCOVERY or SCORE_INCREASE.
+            # Keep it separate from the real, uniquely recorded notifications.
+            observations = self._connection.execute(
+                "SELECT relevant_content_hash, evidence FROM observations "
+                "WHERE github_repo_id = ? AND run_id = ? LIMIT 2",
+                (int(github_repo_id), latest["run_id"]),
+            ).fetchall()
+            if len(observations) == 1:
+                from ..reporting.fingerprints import major_change_fingerprint, new_release_fingerprint
+
+                observation = observations[0]
+                content = observation["relevant_content_hash"]
+                if isinstance(content, str) and len(content) == 64 and all(
+                    char in "0123456789abcdef" for char in content
+                ):
+                    covered.add(major_change_fingerprint(github_repo_id, content))
+                evidence = _loads(observation["evidence"], {})
+                release = evidence.get("latest_release_id") if isinstance(evidence, dict) else None
+                if type(release) is int and release > 0:
+                    covered.add(new_release_fingerprint(github_repo_id, release))
         return RepoNotificationState(
             github_repo_id=int(github_repo_id),
             ever_seen=repository is not None,
@@ -450,6 +474,7 @@ class RepositoryMixin:
             last_notification_id=int(latest["notification_id"]) if latest else None,
             last_notified_at=parse_github_datetime(latest["notified_at"]) if latest else None,
             notified_fingerprints=fingerprints,
+            covered_fingerprints=frozenset(covered),
         )
 
     # -- reports and runs --------------------------------------------------

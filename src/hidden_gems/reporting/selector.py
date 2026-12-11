@@ -36,6 +36,7 @@ class RepoNotificationState:
     last_notification_id: int | None = None
     last_notified_at: datetime | None = None
     notified_fingerprints: frozenset[str] = frozenset()
+    covered_fingerprints: frozenset[str] = frozenset()
 
 
 def _config_defaults(config: AppConfig | None) -> tuple[int, int]:
@@ -72,7 +73,10 @@ def make_notification_decision(
     if score.total < max(threshold, normal_threshold):
         return NotificationDecision(notify=False, **base)
 
-    already_notified = frozenset(state.notified_fingerprints or ())
+    already_notified = (
+        frozenset(state.notified_fingerprints or ())
+        | frozenset(state.covered_fingerprints or ())
+    )
 
     if previous is None:
         return NotificationDecision(
