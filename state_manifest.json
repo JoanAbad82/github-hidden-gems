@@ -1,15 +1,15 @@
 {
   "backups": [
-    "history-prev-4f33b608d353ec6c35689fce22d59b161ef10ace07f92725981338a721dd2df3-RUN-20261215T015418Z.sqlite3.gz",
     "history-prev-652d1cc4e37734f06bfa936660efb474eef202ddf0aae7bd37151f67309a66ed-RUN-20261216T022308Z.sqlite3.gz",
-    "history-prev-4fa02b35da182230230ab250124a0f6065fe144af2a85bb88faac9858ad2ed06-RUN-20261216T171806Z.sqlite3.gz"
+    "history-prev-4fa02b35da182230230ab250124a0f6065fe144af2a85bb88faac9858ad2ed06-RUN-20261216T171806Z.sqlite3.gz",
+    "history-prev-4b4128d7f6673d4e4ef89a0e8fd95758874423bbf9f83e951881af31f57d3caf-RUN-20261217T131315Z.sqlite3.gz"
   ],
-  "db_bytes": 22335488,
-  "db_sha256": "4b4128d7f6673d4e4ef89a0e8fd95758874423bbf9f83e951881af31f57d3caf",
-  "last_run_id": "RUN-20261216T171806Z",
-  "last_run_result": "SUCCESS_NO_FINDINGS",
+  "db_bytes": 25038848,
+  "db_sha256": "b9d92ec6ffc91c9cec68b46a95d2d07f2ea3ee1bb447a7f3c888fdd8b973ccb9",
+  "last_run_id": "RUN-20261217T131315Z",
+  "last_run_result": "SUCCESS",
   "pending_report_fingerprint": null,
-  "report_state": "IDLE",
+  "report_state": "REPORT_PUBLISHED",
   "schema_version": "STATE_MANIFEST_V1",
-  "state_timestamp": "2026-12-16T17:24:39Z"
+  "state_timestamp": "2026-12-17T13:19:37Z"
 }
