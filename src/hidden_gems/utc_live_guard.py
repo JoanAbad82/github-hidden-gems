@@ -12,7 +12,9 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -208,12 +210,38 @@ def require_live_window(
     return _authorize(phase, clock=clock, environ=environ, read_json=read_json)[0]
 
 
-def resolve_run_mode(**kwargs: Any) -> tuple[bool, str]:
+def live_day_recorded(history: Path, at: datetime) -> bool:
+    """Check all rows of the verified snapshot, including silent live runs."""
+    uri = history.resolve().as_uri() + "?mode=ro"
+    recorded = False
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            for stamp, dry, report in db.execute(
+                "SELECT started_at, dry_run, report_state FROM runs"
+            ):
+                _need(report != "PENDING_REPORT", "V1_REPORT_RECONCILIATION_REQUIRED")
+                _need(dry in (0, 1), "V1_INVALID_RUN_MODE")
+                if dry:
+                    continue
+                started = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                _need(started.tzinfo is not None, "V1_INVALID_LIVE_TIMESTAMP")
+                started = started.astimezone(timezone.utc)
+                _need(started <= at, "V1_LIVE_HISTORY_IN_FUTURE")
+                recorded |= started.date() == at.date()
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise UTCWindowDenied("V1_LIVE_HISTORY_INVALID") from exc
+    return recorded
+
+
+def resolve_run_mode(*, history: Path | None = None, **kwargs: Any) -> tuple[bool, str]:
     """Only initial resolution may fall back to dry-run. Legacy true is inert."""
     try:
-        _, pin = _authorize("mode", **kwargs)
+        at, pin = _authorize("mode", **kwargs)
     except UTCWindowDenied as exc:
         print(f"V1_LEASE_MODE=DRY_RUN reason={exc}", file=sys.stderr)
+        return True, ""
+    if history is not None and live_day_recorded(history, at):
+        print("V1_LEASE_MODE=DRY_RUN reason=V1_LIVE_DAY_ALREADY_RECORDED", file=sys.stderr)
         return True, ""
     return False, pin
 
@@ -221,9 +249,14 @@ def resolve_run_mode(**kwargs: Any) -> tuple[bool, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V1 expiring live authorization")
     parser.add_argument("--phase", required=True, choices=PHASES)
+    parser.add_argument("--history", type=Path)
     args = parser.parse_args(argv)
     if args.phase == "mode":
-        dry, pin = resolve_run_mode()
+        try:
+            dry, pin = resolve_run_mode(history=args.history)
+        except UTCWindowDenied as exc:
+            print(f"V1_LEASE_DENIED phase=mode reason={exc}", file=sys.stderr)
+            return 3
         # Output is consumed by GITHUB_OUTPUT. Only fixed keys and validated
         # lower-case hex enter the workflow; no arbitrary lease message.
         print(f"dry_run={str(dry).lower()}\nlease_sha={pin}")

@@ -442,3 +442,61 @@ timeout() { echo UNEXPECTED_MUTATION; return 91; }
     assert result.returncode == 3, result.stderr
     assert "DENIED=" + denied_phase in result.stdout
     assert "UNEXPECTED_" not in result.stdout
+
+
+@pytest.mark.parametrize("dry, result, report, blocked", [
+    (0, "SUCCESS_NO_FINDINGS", "NONE", True),
+    (0, "SUCCESS", "REPORT_PUBLISHED", True),
+    (1, "SUCCESS", "NONE", False),
+])
+def test_daily_history_serialized_jobs(tmp_path, monkeypatch, capsys, pilot_env, lease,
+                                       dry, result, report, blocked):
+    import sqlite3
+
+    install(monkeypatch, pilot_env, lease)
+    monkeypatch.setattr(g, "_utcnow", lambda: START)
+    path = tmp_path / "history.sqlite3"
+    # Exercise the actual mode invocation, including the original workflow.
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/daily_discovery.yml").read_text(encoding="utf-8")
+    line = next(line for line in workflow.splitlines() if "utc_live_guard --phase mode" in line)
+    args = line.split("utc_live_guard ")[1].split(">>")[0].split()
+    if "--history" in args:
+        assert args[-1] == "../state/history.sqlite3"
+        args[-1] = str(path)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE runs(started_at, dry_run, result, report_state)")
+        assert g.main(args) == 0
+        assert "dry_run=false" in capsys.readouterr().out
+        db.execute("INSERT INTO runs VALUES (?, ?, ?, ?)",
+                   (START.isoformat(), dry, result, report))
+    before = path.read_bytes()
+    assert g.main(args) == 0
+    out = capsys.readouterr()
+    assert ("dry_run=true" in out.out) == blocked
+    assert ("V1_LIVE_DAY_ALREADY_RECORDED" in out.err) == blocked
+    assert path.read_bytes() == before
+
+
+def test_live_day_rollover_pending_and_invalid_history(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "history.sqlite3"
+    with pytest.raises(g.UTCWindowDenied, match="HISTORY_INVALID"):
+        g.live_day_recorded(path, START)
+    assert not path.exists()
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE runs(started_at, dry_run, report_state)")
+        db.execute("INSERT INTO runs VALUES (?, 0, 'NONE')", (START.isoformat(),))
+        db.commit()
+        assert g.live_day_recorded(path, START + timedelta(days=1, seconds=-1))
+        assert not g.live_day_recorded(path, START + timedelta(days=1))
+        with pytest.raises(g.UTCWindowDenied, match="FUTURE"):
+            g.live_day_recorded(path, START - timedelta(seconds=1))
+        db.execute("UPDATE runs SET report_state='PENDING_REPORT'")
+        db.commit()
+        with pytest.raises(g.UTCWindowDenied, match="RECONCILIATION"):
+            g.live_day_recorded(path, START + timedelta(days=1))
+    path.write_bytes(b"corrupt")
+    with pytest.raises(g.UTCWindowDenied, match="HISTORY_INVALID"):
+        g.live_day_recorded(path, START)
