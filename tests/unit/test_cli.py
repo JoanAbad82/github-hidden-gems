@@ -127,3 +127,29 @@ def test_llm_enabled_env_var_switches_enrichment_on(monkeypatch, tree: Path):
     monkeypatch.setenv("LLM_ENABLED", "false")
     assert cli.main(["run", "--root", str(tree), "--db", str(db)]) == 0
     assert captured["llm_enabled"] is False
+
+
+def test_live_start_rechecks_actual_utc_day(monkeypatch, tree, capsys):
+    import sqlite3
+    from datetime import datetime, timezone
+
+    captured = {}
+    _patch_pipeline(monkeypatch, captured)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/hidden-gems")
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    db = tree / "state" / "history.sqlite3"
+    args = ["--root", str(tree), "--db", str(db)]
+    assert cli.main(["migrate", *args]) == 0
+    start = datetime(2026, 12, 16, 2, 23, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr(cli, "utcnow", lambda: start.replace(hour=17))
+    store = cli._history_store().open(db)
+    try:
+        store.start_run(run_id="RUN-20261216T022308Z", started_at=start, dry_run=False,
+                        config_version="v1", score_version="v1", prompt_version="v1", budgets={})
+    finally:
+        store.close()
+    assert cli.main(["run", *args, "--live"]) == 3
+    assert "V1_LIVE_DAY_ALREADY_RECORDED" in capsys.readouterr().out
+    assert not captured
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM runs").fetchone() == (1,)

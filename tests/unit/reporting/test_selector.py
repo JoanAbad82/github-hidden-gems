@@ -241,3 +241,15 @@ def test_ordering_is_fully_deterministic(app_config):
     selected = select_report_candidates(shuffled, config=app_config)
 
     assert [item.repo.github_repo_id for item in selected] == [900, 902, 901]
+
+
+@pytest.mark.parametrize("covered", [False, True])
+def test_peacock_content_update_at_unchanged_score(app_config, covered):
+    fingerprint = "MAJOR_CHANGE:1491024232:b57348e366f7058cd355e12aae44e6494351f3972717f2aa7dc903449c7bd398"
+    decision = make_notification_decision(
+        score=score(71), stars=0, config=app_config, content_fingerprint=fingerprint,
+        state=state(github_repo_id=1491024232, ever_seen=True, last_notified_score=71,
+                    notified_fingerprints=frozenset([fingerprint] if covered else [])),
+    )
+    assert decision.notify is not covered
+    assert decision.trigger_fingerprint == (None if covered else fingerprint)

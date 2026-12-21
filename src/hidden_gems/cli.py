@@ -395,9 +395,21 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         github = GitHubClient(config, os.environ.get("GITHUB_TOKEN"))
         dry_run = _want_dry_run(args)
+        started_at = utcnow()
+        if not dry_run:
+            from .utc_live_guard import UTCWindowDenied, live_day_recorded
+
+            # Recheck the actual start day after migration and any midnight rollover.
+            try:
+                if live_day_recorded(resolve_db_path(config, args), started_at):
+                    print("RESULT=V1_LIVE_DAY_ALREADY_RECORDED")
+                    return 3
+            except UTCWindowDenied as exc:
+                print(f"RESULT={exc}")
+                return 3
         context = RunContext(
-            run_id=f"RUN-{utcnow().strftime('%Y%m%dT%H%M%SZ')}",
-            started_at=utcnow(),
+            run_id=f"RUN-{started_at.strftime('%Y%m%dT%H%M%SZ')}",
+            started_at=started_at,
             dry_run=dry_run,
             config_version=config.config_version,
             score_version=config.scoring.score_version,

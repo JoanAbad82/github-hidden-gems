@@ -62,7 +62,10 @@ whole pipeline working.
 
 Notification threshold `70` (`INTERESTING`), `85` (`EXCEPTIONAL`). Repositories
 with 500–2,000 stars need `80`; above 2,000 stars they are not notifiable in
-V1. Re-notification requires `+10` over the last notified score. At most one
+V1. A score-based update requires `+10` over the last notified score.
+An eligible new release or a change in relevant content can also trigger an
+update without a score increase if its fingerprint is not already covered.
+At most one
 Issue per run, up to 5 entries normally and 10 in absolute terms (positions 6–10
 only when the score is at least 85).
 
