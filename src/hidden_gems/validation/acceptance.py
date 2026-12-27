@@ -16,7 +16,8 @@ Everything here is read-only and deterministic; no network and no SQLite writes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+import math
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 STATUS_ACCEPTED = "V1_ACCEPTED"
@@ -43,6 +44,11 @@ CYCLE_RESULTS: tuple[str, ...] = (
 )
 
 SILENT_RESULT = "SUCCESS_NO_FINDINGS"
+COMPLETE_CYCLE_RESULTS = frozenset({"SUCCESS", SILENT_RESULT})
+# A094: first full UTC day after the owner's prospective policy decision.
+# This is NOT a lease, activation date or permission to run.
+PILOT_NOT_BEFORE = date(2026, 12, 28)
+PILOT_COMPLETION_POLICY = "V1_FIXED_WINDOW_COMPLETE_LIVE_DAYS"
 
 
 class AcceptanceError(ValueError):
@@ -83,6 +89,10 @@ class CycleEvidence:
     llm_cache_hits: int = 0
     llm_cost: float = 0.0
     stage_counts: Mapping[str, int] = field(default_factory=dict)
+    # Structured CycleEvidence callers supply adjudicated evidence. The raw
+    # history adapter sets this explicitly; missing counters are not a pass.
+    notification_evidence: str = PASS
+    budget_evidence_complete: bool = True
 
     def __post_init__(self) -> None:
         if self.result not in CYCLE_RESULTS:
@@ -99,6 +109,21 @@ class AcceptanceCriteria:
     useful_discovery_rate_floor: float = 0.70
     exceptional_threshold: int = 85
     require_live_cycles: bool = True
+    # None preserves historical rolling evaluation. A prospective pilot MUST
+    # identify the exact authorized seven-day UTC interval.
+    pilot_start: date | None = None
+
+    def __post_init__(self) -> None:
+        if self.pilot_start is None:
+            return
+        if type(self.pilot_start) is not date or self.pilot_start < PILOT_NOT_BEFORE:
+            raise AcceptanceError("prospective pilot_start must be a UTC date on or after 2026-12-28")
+        if type(self.required_cycles) is not int or self.required_cycles != 7 or self.require_live_cycles is not True:
+            raise AcceptanceError("prospective pilot requires exactly seven live UTC days")
+        try:
+            self.pilot_start + timedelta(days=7)
+        except OverflowError as exc:
+            raise AcceptanceError("pilot interval exceeds supported date range") from exc
 
 
 @dataclass(frozen=True)
@@ -185,7 +210,32 @@ def _trailing_consecutive(cycles: Sequence[CycleEvidence]) -> list[CycleEvidence
     return [run for _, rows in _consecutive_daily_groups(cycles) for run in rows]
 
 
+def _complete_live_dates(window: Sequence[CycleEvidence]) -> set[date]:
+    """Only exactly one complete, non-dry-run row earns a UTC day."""
+    return {
+        day for day, rows in _daily_evidence_groups(window)
+        if len(rows) == 1 and not rows[0].dry_run
+        and rows[0].result in COMPLETE_CYCLE_RESULTS
+    }
+
+
+def _longest_complete_streak(days: set[date]) -> int:
+    longest = streak = 0
+    previous = None
+    for day in sorted(days):
+        streak = streak + 1 if previous is not None and (day - previous).days == 1 else 1
+        longest = max(longest, streak)
+        previous = day
+    return longest
+
+
 def _window(cycles: Sequence[CycleEvidence], criteria: AcceptanceCriteria) -> list[CycleEvidence]:
+    if criteria.pilot_start is not None:
+        end = criteria.pilot_start + timedelta(days=7)
+        # No sliding after a missing/partial day. Keep all live rows in the
+        # exact interval, including partial days, duplicates and gaps.
+        scoped = [c for c in cycles if criteria.pilot_start <= c.run_date < end]
+        return [run for _, rows in _daily_evidence_groups(scoped) for run in rows]
     # Limit by DATE count, not row count: multiple live runs from one day
     # cannot push other days' evidence out of the acceptance denominator.
     groups = _consecutive_daily_groups(cycles)[-int(criteria.required_cycles) :]
@@ -235,8 +285,15 @@ def _useful_discovery_rate(window: Sequence[CycleEvidence]) -> tuple[float | Non
 def _criteria_cycle_count(
     cycles: Sequence[CycleEvidence], criteria: AcceptanceCriteria
 ) -> CriterionResult:
-    consecutive = len(_consecutive_daily_groups(cycles))
     required = int(criteria.required_cycles)
+    if criteria.pilot_start is not None:
+        days = _complete_live_dates(_window(cycles, criteria))
+        return CriterionResult(
+            "seven_consecutive_daily_cycles",
+            PASS if len(days) == required else PENDING,
+            f"{len(days)} of {required} complete live UTC days in the fixed pilot interval",
+        )
+    consecutive = len(_consecutive_daily_groups(cycles))
     if consecutive >= required:
         return CriterionResult(
             "seven_consecutive_daily_cycles",
@@ -280,6 +337,13 @@ def _hard_safety_criteria(
             violations = _sum(window, attribute)
         status = PASS if violations == 0 else FAIL
         detail = f"0 {label}" if violations == 0 else f"{violations} {label}"
+        if name == "no_budget_overruns" and violations == 0:
+            missing = [c.run_id for c in window if not c.budget_evidence_complete]
+            if missing:
+                results.append(CriterionResult(
+                    name, PENDING, "budget usage evidence incomplete: " + ", ".join(missing),
+                ))
+                continue
         results.append(CriterionResult(name, status, f"{detail} across {len(window)} cycles"))
     return results
 
@@ -297,6 +361,19 @@ def _silent_day_criterion(window: Sequence[CycleEvidence]) -> CriterionResult:
         and cycle.ungraded_notifications == 0
         and cycle.result != SILENT_RESULT
     ]
+    contradictions = [
+        cycle.run_id
+        for cycle in window
+        if cycle.result == SILENT_RESULT
+        and (cycle.issues_created or cycle.notifications or cycle.ungraded_notifications
+             or cycle.stage_counts.get("reported", 0) > 0)
+    ]
+    if contradictions:
+        return CriterionResult(
+            "silent_day_behaviour", FAIL,
+            "SUCCESS_NO_FINDINGS contradicts publication or finding evidence: "
+            + ", ".join(contradictions),
+        )
     if violations:
         return CriterionResult(
             "silent_day_behaviour",
@@ -340,6 +417,7 @@ def _grading_criterion(window: Sequence[CycleEvidence], criteria: AcceptanceCrit
             len(unique_days) == int(criteria.required_cycles)
             and all(not cycle.dry_run for cycle in window)
             and len(window) == len(unique_days)
+            and (criteria.pilot_start is None or len(_complete_live_dates(window)) == criteria.required_cycles)
         )
         # Never accept or reject statistical performance before the full
         # frozen seven-live-day window exists. Earlier samples are descriptive.
@@ -348,7 +426,8 @@ def _grading_criterion(window: Sequence[CycleEvidence], criteria: AcceptanceCrit
             detail = (
                 f"provisional useful discovery rate {rate:.2%} GOOD+MAYBE "
                 f"over {total} notified repositories; "
-                f"requires {criteria.required_cycles} distinct live days "
+                f"requires {criteria.required_cycles} distinct "
+                f"{'complete live' if criteria.pilot_start is not None else 'live'} days "
                 f"without duplicates before comparison to {floor:.0%}"
             )
         else:
@@ -391,6 +470,61 @@ def _grading_criterion(window: Sequence[CycleEvidence], criteria: AcceptanceCrit
     return results
 
 
+def _notification_evidence_criterion(window: Sequence[CycleEvidence]) -> CriterionResult:
+    if not window:
+        return CriterionResult("notification_evidence", PENDING, "no evaluated cycles")
+    inconsistent = [c.run_id for c in window if c.notification_evidence == FAIL]
+    if inconsistent:
+        return CriterionResult(
+            "notification_evidence", FAIL,
+            "notification count or publication evidence contradicts history: " + ", ".join(inconsistent),
+        )
+    incomplete = [c.run_id for c in window if c.notification_evidence != PASS]
+    if incomplete:
+        return CriterionResult(
+            "notification_evidence", PENDING,
+            "notification completeness is unverified: " + ", ".join(incomplete),
+        )
+    return CriterionResult("notification_evidence", PASS, "notification evidence reconciled")
+
+
+def _notification_evidence(
+    row: Mapping[str, Any], usage: Mapping[str, Any], notes: Sequence[Mapping[str, Any]],
+) -> str:
+    """Compare live publication evidence with the producer's selected count.
+
+    Dry-run selections are not published notifications. A missing historical
+    counter is unknown, not zero; known contradictions fail independently.
+    """
+    if bool(row.get("dry_run")):
+        return PASS
+    issue = row.get("issue_number")
+    report_state = row.get("report_state")
+    if issue is not None and (type(issue) is not int or issue <= 0):
+        return FAIL
+    if notes and issue is None:
+        return FAIL
+    if issue is not None and not notes:
+        return FAIL
+    if any(n.get("issue_number") != issue or n.get("run_id") != row.get("run_id") for n in notes):
+        return FAIL
+    if report_state == "REPORT_PUBLISHED" and issue is None:
+        return FAIL
+    if report_state in ("NONE", "IDLE") and issue is not None:
+        return FAIL
+    if report_state == "PENDING_REPORT":
+        return PENDING
+    counts = usage.get("counts")
+    if not isinstance(counts, Mapping) or "reported" not in counts:
+        return PENDING
+    reported = counts["reported"]
+    if type(reported) is not int or reported < 0:
+        return FAIL
+    if reported != len(notes):
+        return FAIL
+    return PASS
+
+
 def _production_cycle_criterion(
     window: Sequence[CycleEvidence], criteria: AcceptanceCriteria
 ) -> CriterionResult:
@@ -423,13 +557,18 @@ def evaluate_acceptance(
     *,
     criteria: AcceptanceCriteria | None = None,
 ) -> AcceptanceReport:
-    """Evaluate the V1 acceptance gate over the supplied cycle evidence."""
+    """Evaluate evidence; use a fixed pilot_start for prospective acceptance.
+
+    The default rolling mode preserves the historical policy for archived
+    evaluations. It is not the prospective pilot contract.
+    """
 
     rules = criteria or AcceptanceCriteria()
     window = _window(cycles, rules)
     results: list[CriterionResult] = [_criteria_cycle_count(cycles, rules)]
     results.append(_duplicate_live_day_criterion(window))
     results.extend(_hard_safety_criteria(window, rules))
+    results.append(_notification_evidence_criterion(window))
     results.append(_silent_day_criterion(window))
     results.extend(_grading_criterion(window, rules))
     results.append(_production_cycle_criterion(window, rules))
@@ -444,20 +583,27 @@ def evaluate_acceptance(
         status = STATUS_ACCEPTED
 
     rate, useful, total = _useful_discovery_rate(window)
+    ungraded = _sum(window, "ungraded_notifications")
+    complete_notifications = bool(window) and all(c.notification_evidence == PASS for c in window)
+    complete_budget = bool(window) and all(c.budget_evidence_complete for c in window)
     metrics: dict[str, Any] = {
         "cycles_observed": len(cycles),
         "consecutive_cycles": len(_consecutive_daily_groups(cycles)),
         "window_cycles": len({cycle.run_date for cycle in window}),
         "window_run_records": len(window),
-        "notified_repositories": total,
+        "notified_repositories": total + ungraded,
+        "graded_notifications": total,
         "useful_notifications": useful,
-        "useful_discovery_rate": rate,
+        "notification_denominator_verified": complete_notifications,
+        "useful_discovery_rate": rate if not ungraded and complete_notifications else None,
+        "provisional_useful_discovery_rate": rate if ungraded or not complete_notifications else None,
         "issues_created": _sum(window, "issues_created"),
         "dry_run_cycles": sum(1 for cycle in window if cycle.dry_run),
         "ungraded_notifications": _sum(window, "ungraded_notifications"),
-        "llm_calls": _sum(window, "llm_calls"),
+        "budget_usage_verified": complete_budget,
+        "llm_calls": _sum(window, "llm_calls") if complete_budget else None,
         "llm_cache_hits": _sum(window, "llm_cache_hits"),
-        "llm_cost": round(sum(float(cycle.llm_cost or 0.0) for cycle in window), 6),
+        "llm_cost": round(sum(float(cycle.llm_cost or 0.0) for cycle in window), 6) if complete_budget else None,
         "candidates_discovered": sum(
             int(cycle.stage_counts.get("discovered", 0) or 0) for cycle in window
         ),
@@ -472,11 +618,31 @@ def evaluate_acceptance(
         ),
     }
     if window:
-        per_cycle_cost = sum(float(cycle.llm_cost or 0.0) for cycle in window) / len(window)
-        metrics["projected_monthly_llm_cost"] = round(per_cycle_cost * 30, 6)
+        metrics["projected_monthly_llm_cost"] = (
+            round(sum(float(cycle.llm_cost or 0.0) for cycle in window) / len(window) * 30, 6)
+            if complete_budget else None
+        )
     if window:
         metrics["window_start"] = window[0].run_date.isoformat()
         metrics["window_end"] = window[-1].run_date.isoformat()
+
+    if rules.pilot_start is not None:
+        complete = _complete_live_dates(window)
+        end = rules.pilot_start + timedelta(days=7)
+        partial = {c.run_date for c in window if not c.dry_run
+                   and c.result not in COMPLETE_CYCLE_RESULTS}
+        metrics.update(
+            acceptance_policy=PILOT_COMPLETION_POLICY,
+            pilot_window_start=rules.pilot_start.isoformat(),
+            pilot_window_expires_at=end.isoformat() + "T00:00:00Z",
+            pilot_complete_live_days=len(complete),
+            pilot_complete_dates=[day.isoformat() for day in sorted(complete)],
+            pilot_partial_dates=[day.isoformat() for day in sorted(partial)],
+            consecutive_cycles=_longest_complete_streak(complete),
+        )
+        if len(complete) != rules.required_cycles:
+            metrics["useful_discovery_rate"] = None
+            metrics["provisional_useful_discovery_rate"] = rate
 
     return AcceptanceReport(status=status, criteria=tuple(results), metrics=metrics, blocking=blocking)
 
@@ -530,6 +696,7 @@ def cycles_from_history(
     *,
     limit: int = 30,
     gradings: Mapping[int, NotificationGrade] | Sequence[NotificationGrade] | None = None,
+    criteria: AcceptanceCriteria | None = None,
 ) -> list[CycleEvidence]:
     """Rebuild cycle evidence from the canonical SQLite history (read-only).
 
@@ -538,19 +705,40 @@ def cycles_from_history(
     """
 
     grade_by_repo = _index_gradings(gradings)
-    runs = list(store.recent_runs(limit=limit))
+    scoped = criteria is not None and criteria.pilot_start is not None
+    if scoped:
+        # A rolling LIMIT can hide a duplicate or earlier partial cycle in a
+        # fixed pilot. Read the full run inventory from the isolated snapshot.
+        count = store.count("runs")
+        all_runs = list(store.recent_runs(limit=max(1, count)))
+        if len(all_runs) != count:
+            raise AcceptanceError("incomplete run inventory for fixed pilot")
+        if not callable(getattr(store, "notifications_for_run", None)):
+            raise AcceptanceError("fixed pilot requires complete per-run notifications")
+        end = criteria.pilot_start + timedelta(days=7)
+        runs = [r for r in all_runs if criteria.pilot_start <= _run_date(r, strict_utc=True) < end]
+    else:
+        all_runs = runs = list(store.recent_runs(limit=limit))
     notifications = list(getattr(store, "recent_notifications", lambda limit=200: [])(limit=200))
 
     run_ids = {str(row["run_id"]) for row in runs}
     by_run: dict[str, list[Mapping[str, Any]]] = {run_id: [] for run_id in run_ids}
     issue_numbers: dict[int, set[str]] = {}
-    for row in notifications:
+    per_run = getattr(store, "notifications_for_run", None)
+    if callable(per_run):
+        # The canonical store exposes complete per-run history. A global
+        # recent-row limit must not silently truncate the acceptance window.
+        by_run = {run_id: list(per_run(run_id)) for run_id in run_ids}
+    else:
+        for row in notifications:
+            run_id = str(row.get("run_id") or "")
+            if run_id in by_run:
+                by_run[run_id].append(row)
+    for row in [*all_runs, *notifications, *(n for rows in by_run.values() for n in rows)]:
         run_id = str(row.get("run_id") or "")
-        if run_id in by_run:
-            by_run[run_id].append(row)
         issue_number = row.get("issue_number")
-        if issue_number is not None:
-            issue_numbers.setdefault(int(issue_number), set()).add(str(row.get("run_id") or ""))
+        if type(issue_number) is int and issue_number > 0:
+            issue_numbers.setdefault(issue_number, set()).add(run_id)
 
     duplicate_issue_numbers = {
         number for number, run_ids_for_issue in issue_numbers.items() if len(run_ids_for_issue) > 1
@@ -581,7 +769,7 @@ def cycles_from_history(
         cycles.append(
             CycleEvidence(
                 run_id=run_id,
-                run_date=_run_date(row),
+                run_date=_run_date(row, strict_utc=scoped),
                 result=str(row.get("result") or "PARTIAL_SUCCESS"),
                 dry_run=bool(row.get("dry_run")),
                 integrity_ok=not any("integrity" in error.lower() for error in errors),
@@ -592,10 +780,12 @@ def cycles_from_history(
                 secret_exposures=sum(1 for error in errors if _looks_like_secret(error)),
                 notifications=tuple(graded),
                 ungraded_notifications=ungraded,
-                llm_calls=int(usage.get("calls_made") or 0),
-                llm_cache_hits=int(usage.get("cache_hits") or 0),
-                llm_cost=float(usage.get("cost") or 0.0),
+                llm_calls=usage["calls_made"] if _nonnegative_int(usage.get("calls_made")) else 0,
+                llm_cache_hits=usage["cache_hits"] if _nonnegative_int(usage.get("cache_hits")) else 0,
+                llm_cost=float(usage["cost"]) if _nonnegative_cost(usage.get("cost")) else 0.0,
+                budget_evidence_complete=_budget_evidence_complete(usage),
                 stage_counts=_stage_counts(usage),
+                notification_evidence=_notification_evidence(row, usage, by_run.get(run_id, [])),
             )
         )
     return cycles
@@ -682,21 +872,46 @@ def _as_sequence(value: Any) -> tuple[str, ...]:
     return (str(value),)
 
 
-def _run_date(row: Mapping[str, Any]) -> date:
+def _run_date(row: Mapping[str, Any], *, strict_utc: bool = False) -> date:
     raw = str(row.get("started_at") or "")
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if strict_utc:
+            if stamp.tzinfo is None or stamp.utcoffset() is None:
+                raise ValueError("fixed pilot requires timezone-aware timestamps")
+            return stamp.astimezone(timezone.utc).date()
+        return stamp.date()
     except ValueError as exc:  # pragma: no cover - malformed persisted evidence
         raise AcceptanceError(f"invalid run start timestamp: {raw!r}") from exc
 
 
+def _nonnegative_int(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _nonnegative_cost(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    except (OverflowError, TypeError):
+        return False
+
+
+def _budget_evidence_complete(usage: Mapping[str, Any]) -> bool:
+    # The current producer records these three fields. This is internal
+    # accounting, not an independently verified provider invoice.
+    return (
+        _nonnegative_int(usage.get("calls_made"))
+        and _nonnegative_int(usage.get("max_calls"))
+        and _nonnegative_cost(usage.get("cost"))
+    )
+
+
 def _budget_overruns(usage: Mapping[str, Any]) -> int:
-    overruns = 0
     calls = usage.get("calls_made")
     maximum = usage.get("max_calls")
-    if isinstance(calls, int) and isinstance(maximum, int) and maximum and calls > maximum:
-        overruns += 1
-    return overruns
+    if _nonnegative_int(calls) and _nonnegative_int(maximum) and calls > maximum:
+        return 1
+    return 0
 
 
 def _stage_counts(usage: Mapping[str, Any]) -> dict[str, int]:

@@ -78,6 +78,11 @@ def _seed_history(db_path, *, cycles: int = 3) -> None:
                 budgets={"max_raw_candidates": 1000},
             )
             store.upsert_repository(repo, stars=12, seen_at=moment)
+            fingerprint = f"SYN-CLI-{index}"
+            store.save_pending_report(fingerprint=fingerprint, run_id=run_id, created_at=moment, payload="synthetic")
+            store.mark_report_published(fingerprint, issue_number=100 + index,
+                                        issue_url=f"https://example.invalid/{100 + index}",
+                                        published_at=moment, run_id=run_id)
             store.save_notification(
                 repo.github_repo_id,
                 fingerprint=f"FIRST_DISCOVERY:{repo.github_repo_id}:HIDDEN_GEM_SCORE_V1",
@@ -91,7 +96,7 @@ def _seed_history(db_path, *, cycles: int = 3) -> None:
                 run_id,
                 result="SUCCESS",
                 finished_at=moment + timedelta(minutes=3),
-                usage={"calls_made": 1, "max_calls": 30},
+                usage={"calls_made": 1, "max_calls": 30, "cost": 0.0, "counts": {"reported": 1}},
                 issue_number=100 + index,
             )
     finally:

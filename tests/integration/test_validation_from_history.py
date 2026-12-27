@@ -60,6 +60,11 @@ def _seed_cycle(
     )
     store.upsert_repository(repo, stars=12, seen_at=moment)
     if issue_number is not None:
+        fingerprint = f"SYN-REPORT-{index}"
+        store.save_pending_report(fingerprint=fingerprint, run_id=run_id, created_at=moment, payload="synthetic")
+        store.mark_report_published(fingerprint, issue_number=issue_number,
+                                    issue_url=f"https://example.invalid/{issue_number}",
+                                    published_at=moment, run_id=run_id)
         store.save_notification(
             repo.github_repo_id,
             fingerprint=f"FIRST_DISCOVERY:{repo.github_repo_id}:HIDDEN_GEM_SCORE_V1",
@@ -73,7 +78,7 @@ def _seed_cycle(
         run_id,
         result=result,
         finished_at=moment + timedelta(minutes=5),
-        usage=usage or {"calls_made": 2, "max_calls": 30},
+        usage={"counts": {"reported": int(issue_number is not None)}, "cost": 0.0, **(usage or {"calls_made": 2, "max_calls": 30})},
         issue_number=issue_number,
     )
 
