@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 from .common.logging import configure_logging
@@ -235,6 +236,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="YAML/JSON file with human GOOD/MAYBE/BAD gradings per notified repository",
     )
     validation.add_argument("--cycles", dest="cycles", type=int, default=7, help="required consecutive cycles")
+    validation.add_argument("--pilot-start", default=None, metavar="YYYY-MM-DD",
+                            help="start of the authorized fixed seven-day UTC pilot; partial results earn no day")
     validation.add_argument(
         "--markdown",
         dest="markdown_path",
@@ -804,6 +807,8 @@ def cmd_validation_status(args: argparse.Namespace) -> int:
 
     from .validation.acceptance import (
         AcceptanceCriteria,
+        AcceptanceError,
+        PILOT_NOT_BEFORE,
         cycles_from_history,
         evaluate_acceptance,
         load_gradings,
@@ -831,19 +836,38 @@ def cmd_validation_status(args: argparse.Namespace) -> int:
         print(f"ERROR=invalid gradings file: {type(exc).__name__}")
         return 2
 
+    raw_start = getattr(args, "pilot_start", None)
+    try:
+        if raw_start is None:
+            rules = AcceptanceCriteria(required_cycles=max(1, int(getattr(args, "cycles", 7) or 7)))
+        else:
+            start = date.fromisoformat(raw_start)
+            if start.isoformat() != raw_start:
+                raise AcceptanceError("pilot-start must be YYYY-MM-DD (UTC)")
+            rules = AcceptanceCriteria(required_cycles=getattr(args, "cycles", 7), pilot_start=start)
+    except (ValueError, TypeError) as exc:
+        print("RESULT=FAILED_CONFIGURATION")
+        print(f"ERROR=invalid pilot contract: {exc}")
+        return 2
+
     store = _history_store().open(path)
     try:
         if not store.integrity_check():
             print("RESULT=FAILED_INTEGRITY")
             return 3
-        cycles = cycles_from_history(store, gradings=gradings)
+        cycles = cycles_from_history(store, gradings=gradings, criteria=rules)
+    except AcceptanceError as exc:
+        print("RESULT=FAILED_INTEGRITY")
+        print(f"ERROR=invalid acceptance evidence: {exc}")
+        return 3
     finally:
         store.close()
 
-    report = evaluate_acceptance(
-        cycles,
-        criteria=AcceptanceCriteria(required_cycles=max(1, int(getattr(args, "cycles", 7) or 7))),
-    )
+    if rules.pilot_start is None and any(c.run_date >= PILOT_NOT_BEFORE for c in cycles):
+        print("RESULT=FAILED_CONFIGURATION")
+        print("ERROR=prospective history requires --pilot-start matching the authorized UTC window")
+        return 2
+    report = evaluate_acceptance(cycles, criteria=rules)
     markdown = render_acceptance_markdown(report)
     markdown_path = getattr(args, "markdown_path", None)
     if markdown_path:

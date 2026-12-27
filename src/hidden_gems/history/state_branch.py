@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..common.time import utcnow
+from .integrity import check_integrity
 
 MANIFEST_SCHEMA_VERSION = "STATE_MANIFEST_V1"
 
@@ -366,15 +367,14 @@ class StateBranchManager:
 
 
 def _sqlite_integrity_ok(path: Path) -> bool:
-    """Read-only PRAGMA integrity check (never migrates or writes)."""
+    """Read-only structural and foreign-key checks (never migrates or writes)."""
 
     import sqlite3
 
     connection = None
     try:
         connection = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
-        row = connection.execute("PRAGMA integrity_check").fetchone()
-        return bool(row) and str(row[0]).lower() == "ok"
+        return check_integrity(connection)
     except Exception:
         return False
     finally:

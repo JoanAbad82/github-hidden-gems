@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from .state_branch import _read_state_manifest
+from .integrity import check_integrity
 
 
 class LiveStateError(RuntimeError):
@@ -33,8 +34,8 @@ def _database_last_run(db_path: Path) -> tuple[str, str, bool]:
     # Read-only and immutable: verification cannot mutate production history.
     db = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro&immutable=1", uri=True)
     try:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise LiveStateError("SQLite integrity_check failed")
+        if not check_integrity(db):
+            raise LiveStateError("SQLite integrity_check or foreign_key_check failed")
         row = db.execute(
             "SELECT run_id, result, dry_run FROM runs "
             "ORDER BY started_at DESC, rowid DESC LIMIT 1"
